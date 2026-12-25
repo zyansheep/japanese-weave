@@ -39,13 +39,17 @@ const opts = { recency: input.recency || null, now, jitter: 1, intensity };
 // (no brackets, parentheses or backticks) that starts with / or ~/, or has a / between word characters:
 // /home/a/b, research/linear-ic-net/player/, scripts/fw.py (check_reply.PATH is the same).
 const PATH = /(?<![^\s(\[*_"'])(?:~?\/|[^\s()\[\]<>`\uE000-\uF8FF]*\w\/(?=\w))[^\s()\[\]<>`\uE000-\uF8FF]*/;
-const PROTECT = new RegExp(/`[^`]*`|\]\([^)]*\)|https?:\/\/\S+|<[^>]+>|/.source + PATH.source, 'g');
+const INLINE_MATH = /(?<![\\$\d])\$(?![\s\d])[^$\n]+?(?<![\s\\])\$(?!\d)/;
+const PROTECT = new RegExp(/`[^`]*`|\]\([^)]*\)|https?:\/\/\S+|<[^>]+>|\[\[JW_CODE_\d+\]\]|/.source + INLINE_MATH.source + '|' + PATH.source, 'g');
 const saved = [];
 const lines = [];
 let fence = false;
+let mathBlock = false;
 for (const raw of String(input.draft || '').split('\n')) {
-  if (/^\s*(```|~~~)/.test(raw)) { fence = !fence; lines.push({ raw, code: true, text: '' }); continue; }
+  if (!mathBlock && /^\s*(```|~~~)/.test(raw)) { fence = !fence; lines.push({ raw, code: true, text: '' }); continue; }
   if (fence) { lines.push({ raw, code: true, text: '' }); continue; }
+  if (/^\s*\$\$\s*$/.test(raw)) { mathBlock = !mathBlock; lines.push({ raw, code: true, text: '' }); continue; }
+  if (mathBlock) { lines.push({ raw, code: true, text: '' }); continue; }
   const text = raw.replace(PROTECT, (m) => String.fromCharCode(0xE000 + saved.push(m) - 1));
   lines.push({ raw, code: false, text });
 }

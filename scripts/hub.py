@@ -741,6 +741,17 @@ def live_intensity(surface, timeout=LIVE_TIMEOUT):
 
 # ---- one chat without Japanese (threads.py) ----
 
+def change_thread_here(session, off, source, db=None):
+    """Turns Japanese off (or back on) in one chat where the state lives (the collector for POST /v1/thread)."""
+    if not threads.valid_session(session):
+        raise ValueError('invalid session id')
+    value = {'off': bool(off), 'at': intensity.now_ms(), 'source': str(source or 'unknown')[:20]}
+    result = run(stamp(dict(value, kind='thread', session=session)), db)
+    if not result.get('ok'):
+        raise ValueError(result.get('error') or 'thread switch not saved')
+    return value
+
+
 def change_thread(session, off, source, wait=True):
     """Turns Japanese off (or back on) in one chat: a thread op, applied where the state lives or sent to the
     collector; when that can't happen now (or wait is False: the hook never waits) it is queued and shows in the cache
