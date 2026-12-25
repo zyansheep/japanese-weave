@@ -1,38 +1,31 @@
 .fw-word {
-  position: relative;
   cursor: pointer;
   font-weight: inherit;
   text-decoration: underline dotted;
   text-decoration-color: rgba(128, 128, 128, 0.75);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
+  border-radius: 3px;
+  transition: background-color 0.1s ease;
+}
+/* Subtle highlight on hover / while the floating shadow-DOM gloss (tooltip.js) is open. */
+.fw-word:not(.fw-group):hover,
+.fw-word.fw-tip {
+  background-color: rgba(128, 128, 128, 0.14);
 }
 /* Words still being learned get a faint tint so they stand out from known filler; never bold. */
 .fw-word[data-fw-status="active"], .fw-word[data-fw-status="shaky"] {
   text-decoration-color: rgba(64, 140, 255, 0.9);
   text-decoration-thickness: 1.5px;
 }
-/* The gloss appears after a short dwell (content.js adds .fw-tip), giving a moment to recall first. */
-.fw-word.fw-tip::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 0;
-  bottom: 100%;
-  margin-bottom: 4px;
-  padding: 3px 7px;
-  font-size: 12px;
-  font-weight: normal;
-  line-height: 1.3;
-  white-space: nowrap;
-  color: #fff;
-  background: #1d1f23;
-  border: 1px solid #555;
-  border-radius: 6px;
-  pointer-events: none;
-  z-index: 2147483647;
+.fw-word[data-fw-status="active"]:not(.fw-group):hover,
+.fw-word[data-fw-status="active"].fw-tip,
+.fw-word[data-fw-status="shaky"]:not(.fw-group):hover,
+.fw-word[data-fw-status="shaky"].fw-tip {
+  background-color: rgba(64, 140, 255, 0.14);
 }
 /* A phrase or sentence: its words are underlined one by one (each has its own gloss), the group itself isn't. A sentence's
-   final 。 holds the translation of the whole sentence. */
+   final closing mark holds the translation of the whole sentence. */
 .fw-word.fw-group {
   text-decoration: none;
 }
@@ -43,4 +36,8 @@
 .fw-word.fw-end {
   text-decoration: underline dotted;
   text-decoration-color: rgba(200, 140, 40, 0.9);
+}
+.fw-word.fw-end:hover,
+.fw-word.fw-end.fw-tip {
+  background-color: rgba(200, 140, 40, 0.16);
 }
