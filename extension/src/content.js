@@ -21,6 +21,7 @@ import { selector, readable, skipped, revealing } from './page.js';
 import { wordCount, intensityLabel, isSentenceMark, isZeroJapanese, INTENSITY_LEVELS, INTENSITY_OFF } from './levels.js';
 import { MAX_BATCH } from './models.js';
 import { readingState, account, newStay, paused } from './attention.js';
+import { createTooltip } from './tooltip.js';
 // Firefox has the same API as a promise-based `browser`; Chrome only has `chrome`.
 const chrome = globalThis.browser ?? globalThis.chrome;
 
@@ -49,9 +50,15 @@ const visibleWords = new Set();
 const seen = new Set();
 const failures = new Map(); // text key -> failed model attempts; retried with backoff
 const MAX_RETRIES = 3;
-const TIP_DELAY_MS = 700; // a beat to recall the word before the meaning appears
+const TIP_DELAY_MS = 300; // snappy hover preview (matches chat popovers)
+const TIP_WARM_DELAY_MS = 70; // quick hop when moving across words in a sentence
+const TIP_WARM_WINDOW_MS = 400; // how long hover stays warm after a gloss closes
+const PEEK_DWELL_MS = 250; // minimum open time before counting as a lookup, so pass-overs never skew word state
 let tipTimer = null;
-let openTip = null; // { span, at }: a gloss opened by a hover dwell, logged with its dwell when it closes
+let peekTimer = null;
+let openTip = null; // { span, at, track, recorded }: a gloss opened by a hover/focus, logged with its dwell when it closes
+let lastTipClosedAt = 0;
+const tooltip = createTooltip(document);
 // One page load, or the part of it at one config (an intensity change repaints the page), so the host's log can tell
 // repeat visits apart and each passage's record has one plan. getRandomValues also works on plain-http pages.
 const newView = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -88,7 +95,7 @@ function orphan() {
   near?.disconnect(); visible?.disconnect(); onscreen?.disconnect();
   clearTimeout(timer); timer = null; clearInterval(navTimer); clearInterval(stayTimer); stayTimer = null;
   calm();
-  pending.clear(); inflight.clear(); stays.clear(); inView.clear(); hideTip();
+  pending.clear(); inflight.clear(); stays.clear(); inView.clear(); hideTip(); tooltip.destroy();
 }
 const send = (msg) => {
   if (!alive()) { orphan(); return Promise.reject(new Error('Japanese Weave was reloaded')); }
@@ -108,6 +115,12 @@ const skip = () => skipped(location.href); // parts of a passage that are no par
 const swapFor = (e) => {
   const span = e.isTrusted && e.target?.closest?.(`span.${SWAP_CLASS}`);
   return span && isSwap(span) ? span : null;
+};
+// Outer .fw-group spans wrap a phrase or sentence whose words (.fw-part) and closing mark (.fw-end) have their own
+// glosses; hovering raw particles between them shouldn't pop up a whole-sentence tooltip anchored to the group.
+const tipTarget = (e) => {
+  const span = swapFor(e);
+  return span && !span.classList.contains('fw-group') ? span : null;
 };
 
 function record(span, event) {
@@ -310,33 +323,57 @@ function staysOnVisibility() {
   if (document.visibilityState === 'hidden') for (const passage of [...stays.keys()]) endStay(passage);
   else for (const passage of inView) startStay(passage);
 }
-// The gloss appears only after a short dwell; reaching it counts as a peek (the reader needed the meaning).
+// The gloss appears in a floating shadow-DOM tooltip after a short dwell (faster when moving across words); staying
+// open past PEEK_DWELL_MS counts as a peek, so quick mouse pass-overs don't skew the reading model.
 function hideTip() {
   clearTimeout(tipTimer); tipTimer = null;
+  clearTimeout(peekTimer); peekTimer = null;
   if (openTip) {
-    const { span, at } = openTip;
+    const { span, at, track, recorded } = openTip;
     openTip = null;
-    if (span.isConnected) logInteraction(span, 'peek', at, Date.now() - at);
+    lastTipClosedAt = Date.now();
+    span.classList.remove('fw-tip');
+    const dwell = Date.now() - at;
+    if (track && span.isConnected && (recorded || dwell >= PEEK_DWELL_MS)) {
+      if (!recorded) record(span, 'peek');
+      logInteraction(span, 'peek', at, dwell);
+    }
   }
+  tooltip.hide();
   for (const el of document.querySelectorAll(`.${SWAP_CLASS}.fw-tip`)) el.classList.remove('fw-tip');
 }
 function armTip(e) {
-  const span = swapFor(e);
-  if (!span || !on() || span.classList.contains('fw-tip')) return;
+  const span = tipTarget(e);
+  if (!span || !on() || span.classList.contains('fw-en') || openTip?.span === span) return;
+  const warm = !!openTip || (Date.now() - lastTipClosedAt < TIP_WARM_WINDOW_MS);
   hideTip();
+  const point = e.type === 'mouseover' && Number.isFinite(e.clientX) ? { x: e.clientX, y: e.clientY } : null;
+  const delay = warm ? TIP_WARM_DELAY_MS : TIP_DELAY_MS;
   tipTimer = setTimeout(() => {
     tipTimer = null;
-    if (!span.isConnected || span.classList.contains('fw-en')) return;
+    if (!span.isConnected || span.classList.contains('fw-en') || !on()) return;
+    if (!tooltip.show(span, point)) return;
     span.classList.add('fw-tip');
-    if (e.type === 'mouseover') { // a page can focus a span from script, so focus never counts
-      record(span, 'peek');
-      openTip = { span, at: Date.now() };
+    const track = e.type === 'mouseover'; // a page can focus a span from script, so focus never counts
+    const tip = { span, at: Date.now(), track, recorded: false };
+    openTip = tip;
+    if (track) {
+      peekTimer = setTimeout(() => {
+        peekTimer = null;
+        if (openTip !== tip || !span.isConnected || !on()) return;
+        tip.recorded = true;
+        record(span, 'peek');
+      }, PEEK_DWELL_MS);
     }
-  }, TIP_DELAY_MS);
+  }, delay);
 }
 function disarmTip(e) {
-  const span = swapFor(e);
+  const span = tipTarget(e);
   if (span && !span.contains(e.relatedTarget)) hideTip();
+}
+function repositionTip() {
+  if (!openTip) { if (tipTimer) hideTip(); return; }
+  if (!tooltip.reposition()) hideTip();
 }
 function seenVisible() {
   if (document.visibilityState === 'hidden') return;
@@ -671,7 +708,8 @@ document.addEventListener('mouseover', armTip, true);
 document.addEventListener('focusin', armTip, true);
 document.addEventListener('mouseout', disarmTip, true);
 document.addEventListener('focusout', disarmTip, true);
-window.addEventListener('scroll', hideTip, { passive: true, capture: true });
+window.addEventListener('scroll', repositionTip, { passive: true, capture: true });
+window.addEventListener('resize', repositionTip, { passive: true });
 document.addEventListener('visibilitychange', seenVisible);
 document.addEventListener('visibilitychange', staysOnVisibility);
 window.addEventListener('pagehide', () => { for (const passage of [...stays.keys()]) endStay(passage); });
