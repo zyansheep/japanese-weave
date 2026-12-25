@@ -52,6 +52,11 @@ private network such as Tailscale. Python 3.9+, standard library only.
                           contexts: the messages on screen (at most 30, ids as in /v1/interactions; may be empty),
                           recorded with the press as an english op -> {"ok": true, "english": {on, until, at}}, or
                           {"ok": false, "error"} with a 4xx status
+  POST /v1/thread         {"session", "off": true|false, "source"?}: turn Japanese off (or back on) in one chat
+                          thread -> {"ok": true, "thread": {off, at, source}}
+  POST /v1/weave          {"text", "session"?, "mode"?: "fast"|"full"}: weave plain English chat markdown post-hoc
+                          into leveled markup (postweave.py), cached by text hash -> {"ok": true, "text", "woven",
+                          "phase", "model", "cached"}
 
 Every few minutes it also applies the day's promotion rules and refreshes the knowledge estimates (hub.maintain).
 
@@ -76,6 +81,7 @@ import feedback  # noqa: E402
 import fwlib  # noqa: E402
 import hub  # noqa: E402
 import intensity  # noqa: E402
+import postweave  # noqa: E402
 import review  # noqa: E402
 import threads  # noqa: E402
 
@@ -177,7 +183,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_allowed():
             return
         path = urlsplit(self.path).path
-        if path not in ('/v1/interactions', '/v1/ops', '/v1/intensity', '/v1/review/next', '/v1/english'):
+        if path not in ('/v1/interactions', '/v1/ops', '/v1/intensity', '/v1/review/next', '/v1/english',
+                        '/v1/weave', '/v1/thread'):
             return self.reply(404, {'ok': False, 'error': 'not found'})
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             return self.reply(415, {'ok': False, 'error': 'send application/json'})
@@ -241,6 +248,32 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     return self.reply(400, {'ok': False, 'error': str(error)})
             return self.reply(200, {'ok': True, 'english': value})
+        if path == '/v1/thread':
+            error = thread_error(body)
+            if error:
+                return self.reply(400, {'ok': False, 'error': error})
+            if not (fwlib.home() / 'state.json').exists():
+                return self.reply(409, {'ok': False, 'error': hub.NO_STATE})
+            with PRESSES:
+                try:
+                    value = hub.change_thread_here(body['session'], body['off'], body.get('source', 't3'), self.db)
+                except ValueError as error:
+                    return self.reply(400, {'ok': False, 'error': str(error)})
+            return self.reply(200, {'ok': True, 'thread': value})
+        if path == '/v1/weave':
+            error = postweave.request_error(body)
+            if error:
+                return self.reply(400, {'ok': False, 'error': error})
+            if not (fwlib.home() / 'state.json').exists():
+                return self.reply(409, {'ok': False, 'error': hub.NO_STATE})
+            try:
+                result = postweave.weave_message(
+                    body['text'], session=body.get('session'), mode=body.get('mode', 'full'), db=self.db,
+                )
+            except Exception as error:
+                print(f'weave failed: {error.__class__.__name__}: {error}', file=sys.stderr, flush=True)
+                return self.reply(500, {'ok': False, 'error': 'the collector failed to weave the reply'})
+            return self.reply(200, dict(result, ok=True))
         if not isinstance(body, dict) or body.get('surface') not in feedback.SURFACES or not isinstance(body.get('items'), list):
             return self.reply(400, {'ok': False, 'error': 'need {"surface": "browser"|"t3", "items": [...]}'})
         hide = None  # a T3 message shown while English only is on: dropped (feedback.record)
@@ -252,6 +285,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # one line per request on stderr, for journalctl
         sys.stderr.write(f'{self.address_string()} {fmt % args}\n')
+
+
+def thread_error(body):
+    """What is wrong with a POST /v1/thread body, or None."""
+    if not isinstance(body, dict) or not threads.valid_session(body.get('session')) or not isinstance(body.get('off'), bool):
+        return 'need {"session": "...", "off": true|false, "source"?}'
+    source = body.get('source', 't3')
+    if not isinstance(source, str) or not 0 < len(source) <= 20:
+        return 'source is a short name, like "t3"'
+    return None
 
 
 def english_error(body):

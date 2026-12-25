@@ -235,20 +235,16 @@ def first_line(woven, plan, cap, heaviest, inline=None, least=None, twins_off=Fa
     return line
 
 
-def weave(draft, level=0, state=None, session=None, remember=True, sentences=None):
-    """The draft woven with every candidate swap: the weave's first line, -----, then the text, which offers the swaps
-    that may stay in an English sentence (offers) and leaves the rest English, named on the first line for twins only.
-    Every swap is kept for the check step (twins.remember_swaps; remember False: none), those for twins flagged twin.
-    level: the chat's level now (the first line doesn't depend on it); sentences: the sentence level, and when it is
-    off the first line asks for no twins."""
+def run_js(draft, state=None, know=None):
+    """Runs chatweave.mjs, conjugates verbs and filters inline offers; returns (woven, inline, words, adaptive)."""
     js = runtime()
     if js is None:
         raise RuntimeError('no node or bun to run the weave')
     state = state or hub.current(fw_host.STATE_MAX_AGE, wait=False)[0]
-    know = knowledge.load()
+    know = know if know is not None else knowledge.load()
     words, adaptive = words_for(state)
-    words = words + [dict(w, dictionary=True) for w in pool(words, state, know)]
-    payload = {'draft': draft, 'words': words, 'intensity': intensity.FULL, 'recency': adaptive.get('recency')}
+    all_words = words + [dict(w, dictionary=True) for w in pool(words, state, know)]
+    payload = {'draft': draft, 'words': all_words, 'intensity': intensity.FULL, 'recency': adaptive.get('recency')}
     run = subprocess.run([js, str(SCRIPT)], input=json.dumps(payload, ensure_ascii=False), capture_output=True,
                          text=True, timeout=TIMEOUT)
     if run.returncode != 0:
@@ -256,6 +252,18 @@ def weave(draft, level=0, state=None, session=None, remember=True, sentences=Non
     woven = json.loads(run.stdout)
     fit_verbs(woven['swaps'])
     inline = offers(woven['swaps'])
+    return woven, inline, words, adaptive
+
+
+def weave(draft, level=0, state=None, session=None, remember=True, sentences=None):
+    """The draft woven with every candidate swap: the weave's first line, -----, then the text, which offers the swaps
+    that may stay in an English sentence (offers) and leaves the rest English, named on the first line for twins only.
+    Every swap is kept for the check step (twins.remember_swaps; remember False: none), those for twins flagged twin.
+    level: the chat's level now (the first line doesn't depend on it); sentences: the sentence level, and when it is
+    off the first line asks for no twins."""
+    state = state or hub.current(fw_host.STATE_MAX_AGE, wait=False)[0]
+    know = knowledge.load()
+    woven, inline, _words, _adaptive = run_js(draft, state, know)
     if remember:
         import twins
         twins.remember_swaps([s if here else dict(s, twin=True) for s, here in zip(woven['swaps'], inline)], level,
